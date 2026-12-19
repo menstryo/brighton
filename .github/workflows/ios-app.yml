@@ -25,7 +25,8 @@ jobs:
         with:
           workflow: ios-angle.yml
           branch: ios-port
-          workflow_conclusion: success
+          workflow_conclusion: ""
+          search_artifacts: true
           name: angle-ios-device
           path: angle
       - name: Toolchains
