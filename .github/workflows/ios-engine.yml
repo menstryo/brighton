@@ -1,0 +1,65 @@
+name: iOS engine build check
+
+on:
+  push:
+    branches: [ios-port]
+  workflow_dispatch:
+
+jobs:
+  engine:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchains
+        run: |
+          xcodebuild -version
+          swiftc --version
+          rustup target add aarch64-apple-ios
+          echo "SDK=$(xcrun --sdk iphoneos --show-sdk-path)" >> "$GITHUB_ENV"
+      - name: Rust core (aarch64-apple-ios)
+        run: cargo build --locked --release --target aarch64-apple-ios --manifest-path core/rust/Cargo.toml
+      - name: Khronos EGL/GLES headers (compile check only)
+        run: |
+          mkdir -p .gl/include/GLES3 .gl/include/GLES2 .gl/include/EGL .gl/include/KHR
+          base=https://raw.githubusercontent.com/KhronosGroup
+          for f in gl3.h gl31.h gl32.h gl3platform.h; do curl -fsSL $base/OpenGL-Registry/main/api/GLES3/$f -o .gl/include/GLES3/$f; done
+          for f in gl2.h gl2ext.h gl2platform.h; do curl -fsSL $base/OpenGL-Registry/main/api/GLES2/$f -o .gl/include/GLES2/$f; done
+          for f in egl.h eglext.h eglplatform.h; do curl -fsSL $base/EGL-Registry/main/api/EGL/$f -o .gl/include/EGL/$f; done
+          curl -fsSL $base/EGL-Registry/main/api/KHR/khrplatform.h -o .gl/include/KHR/khrplatform.h
+      - name: C core and graphics driver (arm64-apple-ios17.0)
+        run: |
+          set -e
+          mkdir -p .build/ios/obj
+          inc=""
+          for h in host jit crypto compression net rust; do inc="$inc -Icore/$h/include"; done
+          inc="$inc -Icore/net/port -Icore/net/lwip/src/include -Icore/session -Icore/display -Iapp/native -I.gl/include"
+          fail=0
+          for src in core/host/*.c core/crypto/*.c core/jit/*.c core/compression/*.c core/net/*.c \
+                     core/net/lwip/src/core/*.c core/net/lwip/src/core/ipv4/*.c core/display/*.c app/native/*.c; do
+            obj=.build/ios/obj/$(echo "$src" | tr / _).o
+            if ! clang -target arm64-apple-ios17.0 -isysroot "$SDK" -std=gnu99 -O2 -fPIC $inc -DEGL_NO_X11 -c "$src" -o "$obj" 2> err.txt; then
+              echo "::error::$src"; head -20 err.txt; fail=1
+            fi
+          done
+          exit $fail
+      - name: Swift engine (arm64-apple-ios17.0)
+        run: |
+          set -e
+          imports=""
+          for h in host jit crypto compression net rust; do imports="$imports -I core/$h/include"; done
+          find engine -name '*.swift' | sort > .build/ios/sources
+          swiftc -target arm64-apple-ios17.0 -sdk "$SDK" -swift-version 5 -O -whole-module-optimization \
+            -parse-as-library -module-name BrightonEngine $imports \
+            -emit-object -emit-module -emit-module-path .build/ios/BrightonEngine.swiftmodule \
+            -o .build/ios/BrightonEngine.o @.build/ios/sources
+      - name: Static library
+        run: |
+          libtool -static -o .build/ios/libBrightonCore.a .build/ios/obj/*.o .build/ios/BrightonEngine.o \
+            core/rust/target/aarch64-apple-ios/release/libbrighton_rs.a
+          ls -la .build/ios
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brighton-ios-core
+          path: |
+            .build/ios/libBrightonCore.a
+            .build/ios/BrightonEngine.swiftmodule
