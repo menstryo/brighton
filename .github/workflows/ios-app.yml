@@ -1,0 +1,87 @@
+name: iOS app (.ipa)
+
+on:
+  push:
+    branches: [ios-port]
+    paths-ignore: [.github/workflows/ios-angle.yml]
+  workflow_run:
+    workflows: ["ANGLE for iOS (Metal)"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ios-port
+      - name: ANGLE (from the ANGLE workflow)
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          workflow: ios-angle.yml
+          branch: ios-port
+          workflow_conclusion: success
+          name: angle-ios-device
+          path: angle
+      - name: Toolchains
+        run: |
+          rustup target add aarch64-apple-ios
+          echo "SDK=$(xcrun --sdk iphoneos --show-sdk-path)" >> "$GITHUB_ENV"
+          ls -la angle angle/lib
+      - name: Rust core
+        run: cargo build --locked --release --target aarch64-apple-ios --manifest-path core/rust/Cargo.toml
+      - name: C core, guest GL driver and the iOS host
+        run: |
+          set -e
+          mkdir -p build/ios/obj
+          inc=""
+          for h in host jit crypto compression net rust; do inc="$inc -Icore/$h/include"; done
+          inc="$inc -Icore/net/port -Icore/net/lwip/src/include -Icore/session -Icore/display -Iapp/native -Iangle/include"
+          for src in core/host/*.c core/crypto/*.c core/jit/*.c core/compression/*.c core/net/*.c \
+                     core/net/lwip/src/core/*.c core/net/lwip/src/core/ipv4/*.c core/display/*.c app/native/*.c app/ios/Sources/*.c; do
+            clang -target arm64-apple-ios17.0 -isysroot "$SDK" -std=gnu99 -O2 -fPIC $inc -Wno-typedef-redefinition \
+              -c "$src" -o "build/ios/obj/$(echo "$src" | tr / _).o"
+          done
+      - name: Swift engine
+        run: |
+          imports=""
+          for h in host jit crypto compression net rust; do imports="$imports -I core/$h/include"; done
+          find engine -name '*.swift' | sort > build/ios/sources
+          swiftc -target arm64-apple-ios17.0 -sdk "$SDK" -swift-version 5 -O -whole-module-optimization \
+            -parse-as-library -module-name BrightonEngine $imports \
+            -emit-object -o build/ios/BrightonEngine.o @build/ios/sources
+      - name: App
+        run: |
+          set -e
+          app=build/ios/Payload/Brighton.app
+          mkdir -p "$app/Frameworks"
+          swiftc -target arm64-apple-ios17.0 -sdk "$SDK" -swift-version 5 -O -module-name Brighton \
+            -import-objc-header app/ios/Sources/Bridging.h -I app/ios/Sources -I core/session -I app/native -I angle/include \
+            app/ios/Sources/*.swift build/ios/BrightonEngine.o build/ios/obj/*.o \
+            core/rust/target/aarch64-apple-ios/release/libbrighton_rs.a \
+            -F angle/lib -framework libEGL -framework libGLESv2 -lz \
+            -Xlinker -rpath -Xlinker @executable_path/Frameworks -o "$app/Brighton"
+          cp app/ios/Resources/Info.plist "$app/Info.plist"
+          cp -R angle/lib/libEGL.framework angle/lib/libGLESv2.framework "$app/Frameworks/"
+          for f in "$app"/Frameworks/*.framework; do codesign -f -s - "$f"; done
+          codesign -f -s - "$app"
+          otool -L "$app/Brighton" | head -20
+          (cd build/ios && zip -qry Brighton.ipa Payload)
+          ls -la build/ios/Brighton.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Brighton-ipa
+          path: build/ios/Brighton.ipa
+      - name: Publish as the ios-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete ios-latest --yes --cleanup-tag || true
+          gh release create ios-latest build/ios/Brighton.ipa --prerelease --target ios-port \
+            --title "Brighton for iOS (test build)" \
+            --notes "Built from ios-port $(git rev-parse --short HEAD). Install with SideStore/AltStore, enable JIT with StikDebug."
