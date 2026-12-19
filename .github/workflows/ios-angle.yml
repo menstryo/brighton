@@ -15,7 +15,7 @@ jobs:
       matrix:
         include:
           - name: device
-            extra: ''
+            extra: 'target_environment="device"'
           - name: simulator
             extra: 'target_environment="simulator"'
     steps:
@@ -23,9 +23,15 @@ jobs:
         run: |
           git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$RUNNER_TEMP/depot_tools"
           echo "$RUNNER_TEMP/depot_tools" >> "$GITHUB_PATH"
+      - name: Cache the ANGLE checkout
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/angle
+          key: angle-ios-src-v1
       - name: ANGLE sources
         run: |
           cd "$RUNNER_TEMP"
+          if [ -d angle/.git ]; then cd angle; git log -1 --format='cached ANGLE %H'; exit 0; fi
           git clone --depth 1 https://chromium.googlesource.com/angle/angle angle
           cd angle
           python3 scripts/bootstrap.py
@@ -39,7 +45,8 @@ jobs:
             is_debug=false is_component_build=false ios_enable_code_signing=false
             angle_enable_metal=true angle_enable_vulkan=false angle_enable_swiftshader=false
             angle_enable_gl=false angle_enable_null=false angle_build_tests=false
-            angle_has_frame_capture=false ios_deployment_target="17.0" use_custom_libcxx=false'
+            angle_has_frame_capture=false ios_deployment_target="17.0" use_custom_libcxx=false
+            treat_warnings_as_errors=false'
           gn ls out/ios | grep -E ':(libEGL|libGLESv2)' || true
           ninja -C out/ios libEGL libGLESv2
           find out/ios -maxdepth 2 \( -name '*.framework' -o -name '*.dylib' -o -name '*.a' \) | head -40
