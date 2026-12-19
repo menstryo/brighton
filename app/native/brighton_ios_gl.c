@@ -217,6 +217,19 @@ static void observe_call(struct gl_context *context, uint32_t slot, const uint32
     }
 }
 
+int brighton_gl_host_es31 = 1;
+
+typedef void (GL_APIENTRYP tex_level_parameter_proc)(GLenum, GLint, GLenum, GLint *);
+static tex_level_parameter_proc tex_level_parameter_angle;
+
+void brighton_gl_tex_level_parameteriv(GLenum target, GLint level, GLenum name, GLint *value) {
+    if (brighton_gl_host_es31) { glGetTexLevelParameteriv(target, level, name, value); return; }
+    if (!tex_level_parameter_angle)
+        tex_level_parameter_angle = (tex_level_parameter_proc)eglGetProcAddress("glGetTexLevelParameterivANGLE");
+    if (tex_level_parameter_angle) tex_level_parameter_angle(target, level, name, value);
+    else *value = 0;
+}
+
 static int initialize_extensions(EGLDisplay display) {
     static const char *const egl_required[] = {"EGL_KHR_image_base", "EGL_KHR_gl_texture_2D_image", "EGL_KHR_fence_sync", "EGL_KHR_wait_sync"};
     static const char *const gles_required[] = {"GL_OES_EGL_image", "GL_OES_EGL_sync"};
@@ -662,6 +675,19 @@ int brighton_ios_gl_create(uint32_t share, uint32_t *output) {
             result = BRIGHTON_GL_EGL;
         } else {
             context->egl = eglCreateContext(context->display, config, parent ? parent->egl : EGL_NO_CONTEXT, client);
+            if (context->egl == EGL_NO_CONTEXT && !parent) {
+                /* ANGLE on Metal (iOS) stops at ES 3.0: the driver runs there without smooth lines, separate shader
+                   objects and compute reads of depth textures */
+                static const EGLint es30[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_CONTEXT_MINOR_VERSION_KHR, 0, EGL_NONE};
+                context->egl = eglCreateContext(context->display, config, EGL_NO_CONTEXT, es30);
+                if (context->egl != EGL_NO_CONTEXT) {
+                    brighton_gl_host_es31 = 0;
+                    BRIGHTON_GL_LOG("host gave OpenGL ES 3.0, not 3.1: smooth lines and compute reads are off");
+                }
+            } else if (context->egl == EGL_NO_CONTEXT && !brighton_gl_host_es31) {
+                context->egl = eglCreateContext(context->display, config, parent->egl,
+                    (const EGLint[]){EGL_CONTEXT_CLIENT_VERSION, 3, EGL_CONTEXT_MINOR_VERSION_KHR, 0, EGL_NONE});
+            }
             if (context->egl == EGL_NO_CONTEXT) {
                 BRIGHTON_GL_LOG("host refused an OpenGL ES 3.1 context, egl 0x%x", eglGetError());
                 result = BRIGHTON_GL_EGL;

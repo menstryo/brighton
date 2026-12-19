@@ -1,6 +1,7 @@
 #include "brighton_ios_gl_fixed_state.h"
 #include "brighton_ios_gl_format.h"
 #include <GLES3/gl31.h>
+#include "brighton_ios_gl_host.h"
 #include <stdlib.h>
 #include <string.h>
 

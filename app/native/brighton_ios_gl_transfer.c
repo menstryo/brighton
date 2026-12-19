@@ -5,6 +5,7 @@
 #include "brighton_stats.h"
 #include "brighton_ios_gl_log.h"
 #include <GLES3/gl31.h>
+#include "brighton_ios_gl_host.h"
 #include <EGL/egl.h>
 #include <GLES2/gl2ext.h>
 #include <stdio.h>
@@ -847,7 +848,9 @@ static int get_texture_image(const uint32_t *words, brighton_gl_memory memory, v
     glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)framebuffer);
     glDeleteFramebuffers(1, &temporary);
     brighton_gl_pixel_store_end(1, &saved);
-    if (!result && compute) result = texture_compute_read(words,&arrays->extra,(unsigned)width,(unsigned)height,(unsigned)depth,&layout,output);
+    /* the compute read needs ES 3.1: an ES 3.0 host reads depth and packed video formats as an error */
+    if (!result && compute && !brighton_gl_host_es31) arrays->extra.error = GL_INVALID_OPERATION;
+    else if (!result && compute) result = texture_compute_read(words,&arrays->extra,(unsigned)width,(unsigned)height,(unsigned)depth,&layout,output);
     if (arrays->extra.error) { free(output);free(pixels);return result; }
     for (uint32_t y = 0; y < rows && !result; y++)
         result = transfer(memory, owner, BRIGHTON_GL_WRITE, words[4] + y * layout.ios_stride, output + y * layout.ios_stride, layout.row);
