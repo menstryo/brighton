@@ -1,0 +1,56 @@
+name: ANGLE for iOS (Metal)
+
+on:
+  push:
+    branches: [ios-port]
+    paths: [.github/workflows/ios-angle.yml]
+  workflow_dispatch:
+
+jobs:
+  angle:
+    runs-on: macos-15
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: device
+            extra: ''
+          - name: simulator
+            extra: 'target_environment="simulator"'
+    steps:
+      - name: depot_tools
+        run: |
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$RUNNER_TEMP/depot_tools"
+          echo "$RUNNER_TEMP/depot_tools" >> "$GITHUB_PATH"
+      - name: ANGLE sources
+        run: |
+          cd "$RUNNER_TEMP"
+          git clone --depth 1 https://chromium.googlesource.com/angle/angle angle
+          cd angle
+          python3 scripts/bootstrap.py
+          echo 'target_os = ["ios"]' >> .gclient
+          gclient sync -D --no-history --shallow -j 8
+          git log -1 --format='ANGLE %H %cd'
+      - name: Build libEGL and libGLESv2
+        run: |
+          cd "$RUNNER_TEMP/angle"
+          gn gen out/ios --args='target_os="ios" target_cpu="arm64" ${{ matrix.extra }}
+            is_debug=false is_component_build=false ios_enable_code_signing=false
+            angle_enable_metal=true angle_enable_vulkan=false angle_enable_swiftshader=false
+            angle_enable_gl=false angle_enable_null=false angle_build_tests=false
+            angle_has_frame_capture=false ios_deployment_target="17.0" use_custom_libcxx=false'
+          gn ls out/ios | grep -E ':(libEGL|libGLESv2)' || true
+          ninja -C out/ios libEGL libGLESv2
+          find out/ios -maxdepth 2 \( -name '*.framework' -o -name '*.dylib' -o -name '*.a' \) | head -40
+      - name: Package
+        run: |
+          cd "$RUNNER_TEMP/angle"
+          mkdir -p "$GITHUB_WORKSPACE/angle-ios/lib"
+          cp -R include "$GITHUB_WORKSPACE/angle-ios/include"
+          find out/ios -maxdepth 1 \( -name 'libEGL*' -o -name 'libGLESv2*' \) -exec cp -R {} "$GITHUB_WORKSPACE/angle-ios/lib/" \;
+          ls -la "$GITHUB_WORKSPACE/angle-ios/lib"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: angle-ios-${{ matrix.name }}
+          path: angle-ios
